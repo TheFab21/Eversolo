@@ -1,0 +1,139 @@
+name: "Publish release"
+
+# The release button: Actions -> Publish release -> Run workflow.
+#
+# It reads the version the shipping PR already bumped
+# custom_components/eversolo/manifest.json to, or the one typed in, tags main
+# at that commit and publishes the release with the zip attached and GitHub's
+# generated changelog as the body.
+#
+# HACS installs this integration from the tag's sources (hacs.json asks for
+# no zip), so the manifest in the tagged commit must already carry the
+# version: a version typed in is committed to main first, then tagged.
+#
+# Why this does the whole job instead of only creating the release and leaving
+# the zip to release.yml: a release created with the default GITHUB_TOKEN does
+# NOT trigger other workflows, so release.yml would never fire and the asset
+# would never be attached. release.yml is left untouched for a release cut by
+# hand in the GitHub UI, where a person is the actor and it does fire.
+#
+# It always releases main, whichever branch the run is started from, so a
+# feature branch cannot be published by mistake.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (empty = the one in manifest.json)"
+        required: false
+        type: string
+      notes:
+        description: "Extra notes, placed above the generated changelog"
+        required: false
+        type: string
+      prerelease:
+        description: "Publish as a pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# Never let two publishes race for the same tag.
+concurrency:
+  group: "publish-release"
+  cancel-in-progress: false
+
+env:
+  MANIFEST: "custom_components/eversolo/manifest.json"
+
+jobs:
+  publish:
+    name: "Publish"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: "Checkout main"
+        uses: "actions/checkout@v7.0.1"
+        with:
+          ref: "refs/heads/main"
+          # Full history and tags, so an already-published version is caught
+          # before anything is created.
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "Work out the version and check it can be released"
+        id: version
+        env:
+          # Passed through env, never interpolated into the script itself.
+          GIVEN: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          in_manifest="$(jq -r '.version' "$MANIFEST")"
+          version="${GIVEN:-$in_manifest}"
+          # PEP 440 pre-releases (1.3.0b1, 1.3.0rc1), the form Home Assistant
+          # and HACS compare, have no separator before the suffix.
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'; then
+            echo "::error::'$version' is not a version like 1.3.0 or 1.3.0b1"
+            exit 1
+          fi
+          # A beta is published as a pre-release even if the box was left
+          # unticked, so HACS only offers it to users who opted into betas.
+          if printf '%s' "$version" | grep -Eq '(a|b|rc)[0-9]+$'; then
+            prerelease=true
+          else
+            prerelease=false
+          fi
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "::error::$version is already released. Type a new version, or bump $MANIFEST in a PR first (it says $in_manifest)."
+            exit 1
+          fi
+          echo "manifest=$in_manifest" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "Publishing $version (manifest says $in_manifest)."
+
+      - name: "Align the manifest when a version was typed in"
+        if: steps.version.outputs.version != steps.version.outputs.manifest
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          jq --arg v "$VERSION" '.version = $v' "$MANIFEST" > tmp.json
+          mv tmp.json "$MANIFEST"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add "$MANIFEST"
+          git commit -m "Update version to $VERSION in manifest.json"
+          git push origin HEAD:refs/heads/main
+
+      - name: "Record the commit to tag"
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: "ZIP the integration directory"
+        shell: "bash"
+        run: |
+          cd "${{ github.workspace }}/custom_components/eversolo"
+          zip eversolo.zip -r ./
+
+      - name: "Create the release with the ZIP attached"
+        uses: softprops/action-gh-release@v3.0.4
+        with:
+          tag_name: ${{ steps.version.outputs.version }}
+          name: ${{ steps.version.outputs.version }}
+          target_commitish: ${{ steps.commit.outputs.sha }}
+          body: ${{ inputs.notes }}
+          generate_release_notes: true
+          prerelease: ${{ inputs.prerelease || steps.version.outputs.prerelease == 'true' }}
+          files: ${{ github.workspace }}/custom_components/eversolo/eversolo.zip
+
+      - name: "Say where it went"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          echo "### Published $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- commit \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- https://github.com/${{ github.repository }}/releases/tag/$VERSION" >> "$GITHUB_STEP_SUMMARY"
