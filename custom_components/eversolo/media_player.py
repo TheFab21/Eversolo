@@ -43,6 +43,11 @@ from .entity import EversoloEntity
 STREAM_URL_SCHEMES = ("http://", "https://")
 
 
+def _is_stream(value: Any) -> bool:
+    """Return whether a value is a stream URL the device's players can take."""
+    return isinstance(value, str) and value.strip().startswith(STREAM_URL_SCHEMES)
+
+
 def _stream_key(url: str) -> str:
     """Return what identifies a stream, whatever the scheme or default port.
 
@@ -434,6 +439,14 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
                     int(item["index"]), str(item["tag"])
                 )
                 await self.coordinator.async_refresh_settings()
+                return
+            if selected["kind"] == "queue" and _is_stream(item.get("url")):
+                # A station of the internet-radio queue: playQueueMusic answers
+                # it with success and plays nothing, so it goes the way a
+                # stream sent to play_media goes.
+                await self._async_play_stream(
+                    str(item["url"]), {"title": item.get("title") or selected["name"]}
+                )
                 return
             if selected["kind"] == "queue":
                 await self.coordinator.client.async_play_queue_item(
