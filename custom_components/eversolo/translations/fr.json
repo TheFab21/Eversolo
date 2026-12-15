@@ -68,7 +68,13 @@
       "output_mode": { "name": "Sortie audio" },
       "streaming_app": { "name": "Application musicale" },
       "spectrum_style": { "name": "Style du spectre" },
-      "vu_style": { "name": "Style du vu-mètre" }
+      "vu_style": { "name": "Style du vu-mètre" },
+      "dsp_config": { "name": "Configuration DSP" },
+      "eq_config": { "name": "Configuration de l’égaliseur" }
+    },
+    "switch": {
+      "dsp": { "name": "DSP" },
+      "eq": { "name": "Égaliseur" }
     }
   },
   "exceptions": {
@@ -86,6 +92,15 @@
     },
     "dlna_play_failed": {
       "message": "Le lecteur DLNA de l’Eversolo n’a pas lu {url} : {error}"
+    },
+    "dsp_not_available": {
+      "message": "La source et la sortie actuelles de cet Eversolo ne proposent ni DSP ni égaliseur."
+    },
+    "dsp_set_failed": {
+      "message": "Impossible de modifier les réglages DSP ou d’égaliseur de cet Eversolo : {error}"
+    },
+    "dsp_config_not_found": {
+      "message": "Cet Eversolo n’a aucune configuration DSP ou d’égaliseur nommée {option}. Les configurations se créent dans l’application Eversolo."
     }
   }
 }

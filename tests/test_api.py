@@ -580,3 +580,83 @@ def test_wrapped_playlist_keeps_its_name_and_identifier(client) -> None:
     assert [(source["kind"], source["name"]) for source in sources] == [
         ("playlist", "t")
     ]
+
+
+# The assignment and configuration shapes below follow real getDSPSourceInList
+# and getDSPConfigList captures (DMP-A8 Gen 2, published with tmeynell's
+# integration), reduced to the fields the integration reads.
+EQ_ASSIGNMENT = {
+    "id": 1,
+    "eqId": 4,
+    "name": "Internal player",
+    "enable": True,
+    "sourceType": "XMOS",
+    "configName": "FIR salon",
+}
+
+
+async def test_dsp_current_source_asks_the_chain_it_is_given(client) -> None:
+    """The EQ chain is asked with isDSP=false, as the app's DSP page does."""
+    client._request_json = AsyncMock(
+        return_value={"status": "200", "dspSource": EQ_ASSIGNMENT}
+    )
+
+    assert await client.async_get_dsp_current_source(False) == EQ_ASSIGNMENT
+    path, params = client._request_json.await_args.args
+    assert path == "/ZidooMusicControl/v2/getDSPCurrentSource"
+    assert params == {"isDSP": "false"}
+
+
+@pytest.mark.parametrize(
+    "response",
+    [{"status": "200"}, {"dspSource": {}}, {"dspSource": "none"}],
+    ids=["absent", "empty", "not-an-object"],
+)
+async def test_dsp_current_source_none_when_nothing_applies(client, response) -> None:
+    """A source without processing reads as None, not as an assignment."""
+    client._request_json = AsyncMock(return_value=response)
+    assert await client.async_get_dsp_current_source(True) is None
+
+
+async def test_dsp_configs_keep_id_and_name(client) -> None:
+    """Configurations reduce to id and name; nameless ones are named by id."""
+    client._request_json = AsyncMock(
+        return_value={
+            "status": "200",
+            "isHasDrcNew": True,
+            "dspConfig": [
+                {"id": 1, "name": "Flat", "enableFir": False},
+                {"id": 4, "name": "FIR salon", "enablePeqLeftFir": True},
+                {"id": 7, "name": ""},
+                {"name": "no id"},
+                "junk",
+            ],
+            "dspRange": {"volume": {"max": 12, "min": -30}},
+        }
+    )
+
+    assert await client.async_get_dsp_configs(False) == [
+        {"id": 1, "name": "Flat"},
+        {"id": 4, "name": "FIR salon"},
+        {"id": 7, "name": "7"},
+    ]
+    path, params = client._request_json.await_args.args
+    assert path == "/ZidooMusicControl/v2/getDSPConfigList"
+    assert params == {"limit": 50, "offset": 0, "isDSP": "false", "isPEQDrc": "false"}
+
+
+async def test_dsp_configs_tolerate_a_missing_list(client) -> None:
+    """A device without configurations yields an empty list."""
+    client._request_json = AsyncMock(return_value={"status": "200"})
+    assert await client.async_get_dsp_configs(True) == []
+
+
+async def test_set_dsp_source_sends_the_assignment_back(client) -> None:
+    """The source's own id and type go back with the new state and config."""
+    client._request_bytes = AsyncMock(return_value=b'{"status":200}')
+
+    await client.async_set_dsp_source(EQ_ASSIGNMENT, False, 1)
+
+    path, params = client._request_bytes.await_args.args
+    assert path == "/ZidooMusicControl/v2/setDSPSource"
+    assert params == {"id": 1, "sourceType": "XMOS", "enable": "false", "eqId": 1}

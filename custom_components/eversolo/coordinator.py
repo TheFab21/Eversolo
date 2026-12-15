@@ -10,7 +10,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_URL
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.device_registry import format_mac
 from homeassistant.util import dt as dt_util
@@ -22,6 +22,7 @@ from .api import (
     EversoloApiClientAuthenticationError,
     EversoloApiClientCommunicationError,
     EversoloApiClientError,
+    EversoloApiClientUnsupportedError,
 )
 from .const import (
     CONF_ABLE_REMOTE_BOOT,
@@ -35,6 +36,7 @@ from .const import (
     DEFAULT_POWER_BEHAVIOR,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    DSP_KINDS,
     LOGGER,
     POWER_DOWN_SETTLE,
     SETTINGS_UPDATE_INTERVAL,
@@ -62,6 +64,10 @@ class EversoloDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.device_info: dict[str, Any] = self._device_info_from_entry(config_entry)
         self._settings_data: dict[str, Any] = {}
         self._settings_refresh_at = 0.0
+        # "dsp" / "eq" -> {"source": assignment, "configs": [{id, name}]}, for
+        # the chains that apply to the current source only.
+        self._dsp: dict[str, dict[str, Any]] = {}
+        self._dsp_key: tuple[Any, ...] | None = None
         self._failed_polls = 0
         self._power_down_at: float | None = None
         self.last_realtime_update = None
@@ -195,14 +201,114 @@ class EversoloDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._failed_polls = 0
         now = time.monotonic()
-        if now >= self._settings_refresh_at:
+        settings_refreshed = now >= self._settings_refresh_at
+        if settings_refreshed:
             self._settings_data = await self.client.async_get_settings_data(
                 self._settings_data
             )
             self._settings_refresh_at = now + SETTINGS_UPDATE_INTERVAL
 
+        dsp_key = self._dsp_state_key(playback)
+        if settings_refreshed or dsp_key != self._dsp_key:
+            self._dsp_key = dsp_key
+            self._dsp = await self._async_fetch_dsp(playback)
+
         self.last_realtime_update = dt_util.utcnow()
-        return {"music_control_state": playback, **self._settings_data}
+        return {
+            "music_control_state": playback,
+            **self._settings_data,
+            "dsp": self._dsp,
+        }
+
+    def _dsp_state_key(self, playback: dict[str, Any]) -> tuple[Any, ...]:
+        """Return what the DSP assignment depends on, to re-read it on change.
+
+        The assignment belongs to the current input and output, and switching
+        it on or off moves the active flags: a change in any of them means
+        the stored assignment no longer describes the source playing.
+        """
+        io_state = self._settings_data.get("input_output_state") or {}
+        return (
+            io_state.get("inputIndex"),
+            io_state.get("outputIndex"),
+            *(
+                (playback.get(kind.offered_flag), playback.get(kind.active_flag))
+                for kind in DSP_KINDS.values()
+            ),
+        )
+
+    async def _async_fetch_dsp(
+        self, playback: dict[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """Read the DSP and EQ assignment of the current source, and its choices.
+
+        A chain the current source does not offer is left out. One that could
+        not be read keeps its last known value, so a missed request does not
+        make the controls disappear.
+        """
+        dsp: dict[str, dict[str, Any]] = {}
+        for key, kind in DSP_KINDS.items():
+            if not playback.get(kind.offered_flag):
+                continue
+            try:
+                source = await self.client.async_get_dsp_current_source(kind.is_dsp)
+                configs = (
+                    await self.client.async_get_dsp_configs(kind.is_dsp)
+                    if source
+                    else []
+                )
+            except EversoloApiClientUnsupportedError:
+                LOGGER.debug("This firmware does not serve the %s settings", key)
+                continue
+            except EversoloApiClientError as err:
+                LOGGER.debug("Could not refresh the %s settings: %s", key, err)
+                if key in self._dsp:
+                    dsp[key] = self._dsp[key]
+                continue
+            if source:
+                dsp[key] = {"source": source, "configs": configs}
+        return dsp
+
+    @property
+    def dsp_kinds(self) -> list[str]:
+        """Return the processing chains this device has, to create their controls."""
+        playback = (self.data or {}).get("music_control_state") or {}
+        return [
+            key
+            for key, kind in DSP_KINDS.items()
+            if self.device_info.get(kind.model_flag) or playback.get(kind.offered_flag)
+        ]
+
+    async def async_set_dsp(
+        self, key: str, *, enable: bool | None = None, config_id: Any = None
+    ) -> None:
+        """Switch a chain on or off for the current source, or change its configuration.
+
+        The assignment is read again first: the source may have changed since
+        the last poll, and the device expects the current source's own id.
+        Whatever is not being changed is sent back as the device reported it.
+        """
+        kind = DSP_KINDS[key]
+        try:
+            source = await self.client.async_get_dsp_current_source(kind.is_dsp)
+            if source is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="dsp_not_available",
+                )
+            await self.client.async_set_dsp_source(
+                source,
+                bool(source.get("enable")) if enable is None else enable,
+                source.get("eqId") if config_id is None else config_id,
+            )
+        except EversoloApiClientError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="dsp_set_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        self._dsp_key = None
+        await self.async_request_refresh()
 
     async def async_refresh_settings(self) -> None:
         """Force settings to refresh after a command changes them."""
@@ -275,4 +381,5 @@ class EversoloDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "device_info": self.device_info,
             "available_data": sorted(self.data),
             "library_prefix": self.client.library_prefix,
+            "dsp": self._dsp,
         }
