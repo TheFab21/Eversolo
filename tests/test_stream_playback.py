@@ -389,3 +389,76 @@ async def test_locations_prefer_ssdp_and_keep_only_this_device() -> None:
 
     assert locations == [fresh, stored]
     fake.hass.config_entries.async_entries.assert_called_once_with("dlna_dmr")
+
+
+def _with_queue(player, queue: list[dict]) -> None:
+    """Give the player a device whose play queue holds these entries."""
+    from custom_components.eversolo.api import EversoloApiClient
+
+    client = player.coordinator.client
+    client.transform_selectable_sources = EversoloApiClient.transform_selectable_sources
+    client.match_source = EversoloApiClient.match_source
+    client.async_play_queue_item = AsyncMock()
+    player.coordinator.data = {"play_queue": queue}
+
+
+async def test_a_queued_station_selected_by_name_plays_in_internet_radio(
+    play_stream,
+) -> None:
+    """The device accepts playQueueMusic for a station and plays nothing.
+
+    Selecting a station by name from the dashboard did nothing on a DMP-A6
+    (firmware 1.6.40), so the station's stream goes the play_media way.
+    """
+    player = _player(favorites=FAVORITES)
+    _with_queue(
+        player,
+        [
+            {"title": "RTS Option Musique", "url": FAVORITES[0]["url"]},
+            {"title": "FIP", "url": FIP_AAC, "sourceType": 19},
+        ],
+    )
+
+    await player.async_select_source("FIP")
+
+    client = player.coordinator.client
+    client.async_play_rb_station.assert_awaited_once_with(
+        RB_FAVORITES, "932eb148-e6f6-11e9-a96c-52543be04c81", 2
+    )
+    client.async_play_queue_item.assert_not_awaited()
+    assert player._started_stream == {"title": "FIP", "logo": None}
+
+
+async def test_a_repeated_station_is_added_under_its_own_title(play_stream) -> None:
+    """The bitrate qualifies the source name, not the station it adds."""
+    player = _player(favorites=FAVORITES)
+    _with_queue(
+        player,
+        [
+            {"title": "RTS Option Musique", "url": FAVORITES[0]["url"]},
+            {
+                "title": "RTS Option Musique",
+                "url": OPTION_MUSIQUE,
+                "bitrate": 96000,
+            },
+        ],
+    )
+
+    await player.async_select_source("RTS Option Musique (96 kbps)")
+
+    player.coordinator.client.async_add_rb_station.assert_awaited_once_with(
+        "RTS Option Musique", OPTION_MUSIQUE, None
+    )
+
+
+async def test_a_queued_track_without_a_stream_plays_from_the_queue(
+    play_stream,
+) -> None:
+    """A local track in the queue keeps playing by its queue position."""
+    player = _player()
+    _with_queue(player, [{"title": "Cherish", "id": 42}])
+
+    await player.async_select_source("Cherish")
+
+    player.coordinator.client.async_play_queue_item.assert_awaited_once_with(0)
+    player.coordinator.client.async_get_rb_stations.assert_not_awaited()
