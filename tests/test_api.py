@@ -720,3 +720,116 @@ async def test_dmp_a6_answers_read_as_an_output_assignment(client) -> None:
         "enable": "false",
         "eqId": 1,
     }
+
+
+# Internet-radio ("RB") and TuneIn calls, as the Eversolo Control app makes
+# them and as a DMP-A6 on firmware 1.6.40 answered them.
+
+
+async def test_rb_stations_read_one_list(client) -> None:
+    """A list is read with the app's page size and default sort."""
+    client._request_json = AsyncMock(
+        return_value={
+            "type": 9,
+            "offset": 0,
+            "limit": 50,
+            "sort": 3,
+            "data": [{"stationuuid": "1798004986606"}, "junk"],
+        }
+    )
+
+    assert await client.async_get_rb_stations(9) == [{"stationuuid": "1798004986606"}]
+    path, params = client._request_json.await_args.args
+    assert path == "/ZidooMusicControl/v2/getRBStations"
+    assert params == {"type": 9, "offset": 0, "limit": 50, "sort": 3}
+
+
+async def test_rb_station_is_added_by_url(client) -> None:
+    """Adding returns the new station, whose uuid plays it."""
+    station = {"id": 9, "stationuuid": "1798004986606", "custom": True}
+    client._request_json = AsyncMock(
+        return_value={"status": 200, "dataRadioStation": station}
+    )
+
+    added = await client.async_add_rb_station(
+        "RTS Option Musique", "http://stream.srg-ssr.ch/m/option-musique/aacp_96"
+    )
+
+    assert added == station
+    path, params = client._request_json.await_args.args
+    assert path == "/ZidooMusicControl/v2/addRBStation"
+    assert params == {
+        "name": "RTS Option Musique",
+        "addr": "http://stream.srg-ssr.ch/m/option-musique/aacp_96",
+        "iconAddr": "",
+    }
+
+
+async def test_rb_station_added_without_an_answer_is_an_error(client) -> None:
+    """Without the added station there is nothing to play."""
+    client._request_json = AsyncMock(return_value={"status": 200})
+    with pytest.raises(api.EversoloApiClientResponseError):
+        await client.async_add_rb_station("x", "http://x/y")
+
+
+async def test_rb_station_plays_with_the_apps_parameters(client) -> None:
+    """The absent search goes as the text null, which the device requires."""
+    client._request_bytes = AsyncMock(return_value=b'{"status":200}')
+
+    await client.async_play_rb_station(9, "1798004986606", 0)
+
+    path, params = client._request_bytes.await_args.args
+    assert path == "/ZidooMusicControl/v2/playRBStation"
+    assert params == {
+        "type": 9,
+        "playType": 0,
+        "id": "1798004986606",
+        "index": 0,
+        "query": "null",
+        "sort": 3,
+    }
+
+
+async def test_rb_play_ignores_the_status_it_answers_while_playing(client) -> None:
+    """Firmware 1.6.40 answers 805 although the station starts."""
+    client._request_bytes = AsyncMock(
+        side_effect=api.EversoloApiClientResponseError(
+            "Device returned status 805: The parameter is error", status=805
+        )
+    )
+
+    await client.async_play_rb_station(9, "1798004986606", 0)
+
+
+async def test_rb_play_reports_any_other_failure(client) -> None:
+    """Only that one status is overlooked."""
+    client._request_bytes = AsyncMock(
+        side_effect=api.EversoloApiClientResponseError("boom", status=500)
+    )
+    with pytest.raises(api.EversoloApiClientResponseError):
+        await client.async_play_rb_station(9, "1", 0)
+
+
+def test_device_status_is_kept_on_the_error(client) -> None:
+    """The device's code travels with the error, so callers can tell them apart."""
+    with pytest.raises(api.EversoloApiClientResponseError) as raised:
+        client._raise_for_device_status({"status": 805, "msg": "parameter error"})
+    assert raised.value.status == 805
+
+
+async def test_tunein_custom_url_carries_the_stream_as_json(client) -> None:
+    """TuneIn plays a custom URL from a JSON of image, title and url."""
+    client._request_bytes = AsyncMock(return_value=b'{"status":200}')
+
+    await client.async_play_tunein_url(
+        "http://icecast.radiofrance.fr/fip-hifi.aac", "FIP — hifi", "http://l/o.png"
+    )
+
+    path, params = client._request_bytes.await_args.args
+    assert path == "/ZidooMusicControl/v2/playTuneinRadioMusic"
+    assert params == {
+        "guideId": "",
+        "isCustomUrl": "true",
+        "playJson": '{"image":"http://l/o.png","title":"FIP — hifi",'
+        '"url":"http://icecast.radiofrance.fr/fip-hifi.aac"}',
+    }

@@ -90,9 +90,31 @@ Hardware inputs, the play queue, the device favorites, local playlists, and inst
     data:
       source: Radio Paradise
 
-On the internet-radio source the queue is where the stations live — the firmware exposes no favorites endpoint for them — so a station is selected by the title the device gives it.
+On the internet-radio source the queue is where the stations live, so a station in it is selected by the title the device gives it.
 
 Names are matched ignoring case and surrounding spaces, and an input can also be selected by its device tag. When a name is unknown, the error lists the sources the device currently offers. Favorites that the firmware does not expose over HTTP cannot be selected; the probe below reports what a given device serves.
+
+## Playing a radio stream by URL
+
+`media_player.play_media` also takes a stream URL. The title and logo go in `extra`, under the keys Home Assistant's DLNA integration uses:
+
+    action: media_player.play_media
+    target:
+      entity_id: media_player.eversolo
+    data:
+      media_content_type: music
+      media_content_id: http://stream.srg-ssr.ch/m/option-musique/aacp_96
+      extra:
+        title: RTS Option Musique
+        thumb: https://example.org/option-musique.png
+
+The stream plays on the first of the device's players that accepts it:
+
+1. **Internet radio**, the only one that shows the artist and title a stream carries. The station is looked up by its stream among the internet-radio favorites, then the custom stations; a stream found in neither is **added to the custom stations** ("Radio Perso") on first play, so that list fills with the stations played this way.
+2. **TuneIn**, as a custom-URL station: the device's own player too, but showing the station name only.
+3. **DLNA**, announced as a radio station, through the renderer address Home Assistant currently knows.
+
+The internet-radio app shows a cover only when the stream sends one; otherwise Home Assistant shows the logo given in `thumb`, while the device names that station.
 
 ## Options and reconfiguration
 
