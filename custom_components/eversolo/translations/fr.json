@@ -32,9 +32,13 @@
   "options": {
     "step": {
       "init": {
-        "description": "Choisissez comment Home Assistant doit éteindre l’Eversolo.",
+        "description": "Choisissez comment Home Assistant doit éteindre l’Eversolo, et s’il cherche les pochettes des radios.",
         "data": {
-          "power_behavior": "Comportement du bouton d’arrêt"
+          "power_behavior": "Comportement du bouton d’arrêt",
+          "artwork_lookup": "Chercher les pochettes des radios sur Deezer"
+        },
+        "data_description": {
+          "artwork_lookup": "Quand une radio n’envoie pas de pochette, Home Assistant cherche celle du morceau sur Deezer à partir de l’artiste et du titre. Deezer reçoit alors ce que vous écoutez ; l’écran de l’Eversolo continue de ne pas afficher de pochette."
         }
       }
     }
