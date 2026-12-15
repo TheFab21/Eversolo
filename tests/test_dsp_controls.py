@@ -126,7 +126,7 @@ async def test_controls_go_when_the_source_stops_offering_the_chain(
 
 
 async def test_assignment_is_read_again_when_the_input_changes(coordinator) -> None:
-    """Each input has its own assignment."""
+    """On models that assign per input, each input has its own assignment."""
     await coordinator._async_update_data()
     coordinator._settings_data["input_output_state"] = {
         "inputIndex": 3,

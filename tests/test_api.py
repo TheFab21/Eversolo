@@ -660,3 +660,63 @@ async def test_set_dsp_source_sends_the_assignment_back(client) -> None:
     path, params = client._request_bytes.await_args.args
     assert path == "/ZidooMusicControl/v2/setDSPSource"
     assert params == {"id": 1, "sourceType": "XMOS", "enable": "false", "eqId": 1}
+
+
+# Answers from a DMP-A6 on firmware 1.6.x (2026-12-15), shortened: the EQ
+# chain is assigned to the output, and getDSPCurrentSource returns the whole
+# configuration in use next to the assignment.
+DMP_A6_CURRENT_SOURCE = {
+    "status": "200",
+    "dspSource": {
+        "id": 1,
+        "eqId": 1,
+        "name": "XLR/RCA",
+        "enable": True,
+        "sourceType": "XLRRCAOUT",
+        "configName": "Config 1",
+    },
+    "dspConfig": {
+        "id": 1,
+        "name": "Config 1",
+        "isDSP": False,
+        "enableLeftFir": True,
+        "enableRightFir": True,
+        "enablePeqLeftFir": False,
+        "enableGeq": True,
+        "peqFirList": [{"fc": 61.7, "gain": -8.6, "q": 6, "type": 6}],
+    },
+    "dspRange": {"gain": {"gainMax": 15, "gainMin": -15}},
+}
+DMP_A6_CONFIG_LIST = {
+    "status": "200",
+    "limit": 50,
+    "offset": 0,
+    "isHasDrcNew": True,
+    "isHasFir": True,
+    "isHasLoudness": True,
+    "dspConfig": [DMP_A6_CURRENT_SOURCE["dspConfig"]],
+    "dspRange": {"gain": {"gainMax": 15, "gainMin": -15}},
+}
+
+
+async def test_dmp_a6_answers_read_as_an_output_assignment(client) -> None:
+    """On a DMP-A6 the EQ belongs to the output, and its config list is read."""
+    client._request_json = AsyncMock(
+        side_effect=[DMP_A6_CURRENT_SOURCE, DMP_A6_CONFIG_LIST]
+    )
+
+    source = await client.async_get_dsp_current_source(False)
+    configs = await client.async_get_dsp_configs(False)
+
+    assert source == DMP_A6_CURRENT_SOURCE["dspSource"]
+    assert configs == [{"id": 1, "name": "Config 1"}]
+
+    client._request_bytes = AsyncMock(return_value=b'{"status":200}')
+    await client.async_set_dsp_source(source, False, 1)
+    _, params = client._request_bytes.await_args.args
+    assert params == {
+        "id": 1,
+        "sourceType": "XLRRCAOUT",
+        "enable": "false",
+        "eqId": 1,
+    }

@@ -569,8 +569,10 @@ class EversoloApiClient:
         )
 
     # DSP and EQ processing, per source. The calls are the Eversolo Control
-    # app's own DSP page: the device keeps one assignment per input (on/off
-    # and which configuration), and reports the one of the current source.
+    # app's own DSP page: the device keeps one assignment per source (on/off
+    # and which configuration), and reports the one in use. What a source is
+    # depends on the model: an input on the DMP-A8, the output on the DMP-A6,
+    # whose EQ reports {"name": "XLR/RCA", "sourceType": "XLRRCAOUT"}.
     # "DSP" is the full processor some models have on their analog outputs;
     # "EQ" is the equalizer, where the DMP-A6 keeps its room correction.
 

@@ -26,8 +26,9 @@ async def async_setup_entry(
 class EversoloDspSwitch(EversoloEntity, SwitchEntity):
     """Switch DSP or EQ processing, room correction included, for the current source.
 
-    The device keeps one assignment per input, as on the Eversolo app's DSP
-    page: turning this off on one input leaves the others as they are.
+    The device keeps one assignment per source, as on the Eversolo app's DSP
+    page: turning this off for one leaves the others as they are. A source
+    is an input on the DMP-A8 and the output on the DMP-A6.
     """
 
     def __init__(self, coordinator: EversoloDataUpdateCoordinator, key: str) -> None:

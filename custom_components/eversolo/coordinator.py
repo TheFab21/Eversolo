@@ -223,9 +223,9 @@ class EversoloDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _dsp_state_key(self, playback: dict[str, Any]) -> tuple[Any, ...]:
         """Return what the DSP assignment depends on, to re-read it on change.
 
-        The assignment belongs to the current input and output, and switching
-        it on or off moves the active flags: a change in any of them means
-        the stored assignment no longer describes the source playing.
+        The assignment belongs to the current input (DMP-A8) or output
+        (DMP-A6), and switching it on or off moves the active flags: a change
+        in any of them means the stored assignment may no longer apply.
         """
         io_state = self._settings_data.get("input_output_state") or {}
         return (
