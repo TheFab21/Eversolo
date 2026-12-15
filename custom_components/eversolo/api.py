@@ -20,6 +20,13 @@ FAVORITES_APP_PACKAGE = "com.eversolo.mycollection.app"
 LIBRARY_PREFIXES = ("/ZidooMusicControl/v2", "/MusicControl/v2")
 FAVORITES_COUNT = 200
 SOURCE_FAVORITES_COUNT = 100
+
+
+def _flag(value: bool) -> str:
+    """Spell a boolean the way the Eversolo app sends it in a query."""
+    return "true" if value else "false"
+
+
 APP_FRIENDLY_NAMES = {
     "com.amazon.mp3": "Amazon Music",
     "com.apple.android.music": "Apple Music",
@@ -559,6 +566,61 @@ class EversoloApiClient:
         """Set an output using values returned by the device."""
         await self._request_bytes(
             "/ZidooMusicControl/v2/setOutInputList", {"tag": tag, "index": index}
+        )
+
+    # DSP and EQ processing, per source. The calls are the Eversolo Control
+    # app's own DSP page: the device keeps one assignment per source (on/off
+    # and which configuration), and reports the one in use. What a source is
+    # depends on the model: an input on the DMP-A8, the output on the DMP-A6,
+    # whose EQ reports {"name": "XLR/RCA", "sourceType": "XLRRCAOUT"}.
+    # "DSP" is the full processor some models have on their analog outputs;
+    # "EQ" is the equalizer, where the DMP-A6 keeps its room correction.
+
+    async def async_get_dsp_current_source(self, is_dsp: bool) -> dict[str, Any] | None:
+        """Return the DSP or EQ assignment of the current source.
+
+        The assignment reads ``{id, eqId, name, enable, sourceType,
+        configName}``; None when processing does not apply to the current
+        source and output.
+        """
+        result = await self._request_json(
+            "/ZidooMusicControl/v2/getDSPCurrentSource",
+            {"isDSP": _flag(is_dsp)},
+        )
+        source = result.get("dspSource")
+        if isinstance(source, dict) and "id" in source:
+            return source
+        return None
+
+    async def async_get_dsp_configs(self, is_dsp: bool) -> list[dict[str, Any]]:
+        """Return the DSP or EQ configurations made in the app, as id and name."""
+        result = await self._request_json(
+            "/ZidooMusicControl/v2/getDSPConfigList",
+            {
+                "limit": 50,
+                "offset": 0,
+                "isDSP": _flag(is_dsp),
+                "isPEQDrc": _flag(False),
+            },
+        )
+        return [
+            {"id": config["id"], "name": str(config.get("name") or config["id"])}
+            for config in result.get("dspConfig") or []
+            if isinstance(config, dict) and "id" in config
+        ]
+
+    async def async_set_dsp_source(
+        self, source: Mapping[str, Any], enable: bool, config_id: Any
+    ) -> None:
+        """Switch processing for a source on or off, with the configuration it uses."""
+        await self._request_bytes(
+            "/ZidooMusicControl/v2/setDSPSource",
+            {
+                "id": source["id"],
+                "sourceType": source.get("sourceType") or "",
+                "enable": _flag(enable),
+                "eqId": config_id,
+            },
         )
 
     async def async_set_loop_mode(self, mode: int) -> None:

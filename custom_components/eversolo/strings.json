@@ -68,7 +68,13 @@
       "output_mode": { "name": "Audio output" },
       "streaming_app": { "name": "Music application" },
       "spectrum_style": { "name": "Spectrum style" },
-      "vu_style": { "name": "VU meter style" }
+      "vu_style": { "name": "VU meter style" },
+      "dsp_config": { "name": "DSP configuration" },
+      "eq_config": { "name": "EQ configuration" }
+    },
+    "switch": {
+      "dsp": { "name": "DSP" },
+      "eq": { "name": "EQ" }
     }
   },
   "exceptions": {
@@ -86,6 +92,15 @@
     },
     "dlna_play_failed": {
       "message": "The Eversolo's DLNA renderer did not play {url}: {error}"
+    },
+    "dsp_not_available": {
+      "message": "The current source and output of this Eversolo offer no DSP or EQ processing."
+    },
+    "dsp_set_failed": {
+      "message": "Could not change the DSP or EQ settings of this Eversolo: {error}"
+    },
+    "dsp_config_not_found": {
+      "message": "This Eversolo has no DSP or EQ configuration named {option}. Configurations are made in the Eversolo app."
     }
   }
 }

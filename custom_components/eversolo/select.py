@@ -13,8 +13,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .const import DOMAIN
 from .coordinator import EversoloDataUpdateCoordinator
-from .entity import EversoloEntity
+from .entity import EversoloEntity, async_add_dsp_entities
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -91,6 +92,7 @@ async def async_setup_entry(
     )
     if coordinator.data.get("streaming_apps"):
         async_add_entities([EversoloStreamingAppSelect(coordinator)])
+    async_add_dsp_entities(entry, async_add_entities, EversoloDspConfigSelect)
 
 
 class EversoloSelect(EversoloEntity, SelectEntity):
@@ -208,3 +210,69 @@ class EversoloStreamingAppSelect(EversoloEntity, SelectEntity):
             self.async_write_ha_state()
             return
         raise HomeAssistantError(f"Eversolo application {option!r} is unavailable")
+
+
+class EversoloDspConfigSelect(EversoloEntity, SelectEntity):
+    """Pick the DSP or EQ configuration the current source uses.
+
+    Configurations, room correction among them, are made in the Eversolo
+    app; this only assigns one to the source that is playing.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: EversoloDataUpdateCoordinator, key: str) -> None:
+        """Initialize the configuration select for one processing chain."""
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_translation_key = f"{key}_config"
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{key}_config"
+
+    @property
+    def _chain(self) -> dict[str, Any]:
+        """Return this chain's assignment and configurations for the current source."""
+        return (self.coordinator.data.get("dsp") or {}).get(self._key) or {}
+
+    @property
+    def _named_configs(self) -> list[tuple[str, Any]]:
+        """Return each configuration's displayed name and id, names made unique."""
+        configs = self._chain.get("configs") or []
+        names = [str(config["name"]) for config in configs]
+        return [
+            (
+                f"{name} ({config['id']})" if names.count(name) > 1 else name,
+                config["id"],
+            )
+            for name, config in zip(names, configs, strict=True)
+        ]
+
+    @property
+    def available(self) -> bool:
+        """Return whether the current source offers this chain."""
+        return super().available and bool(self._named_configs)
+
+    @property
+    def options(self) -> list[str]:
+        """Return the configurations made in the app."""
+        return [name for name, _config_id in self._named_configs]
+
+    @property
+    def current_option(self) -> str | None:
+        """Return the configuration assigned to the current source."""
+        assigned = (self._chain.get("source") or {}).get("eqId")
+        for name, config_id in self._named_configs:
+            if config_id == assigned:
+                return name
+        return None
+
+    async def async_select_option(self, option: str) -> None:
+        """Assign a configuration to the current source."""
+        for name, config_id in self._named_configs:
+            if name == option:
+                await self.coordinator.async_set_dsp(self._key, config_id=config_id)
+                return
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="dsp_config_not_found",
+            translation_placeholders={"option": option},
+        )

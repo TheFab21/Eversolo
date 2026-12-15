@@ -20,7 +20,13 @@
       "output_mode": { "default": "mdi:audio-input-stereo-minijack" },
       "streaming_app": { "default": "mdi:apps" },
       "spectrum_style": { "default": "mdi:chart-histogram" },
-      "vu_style": { "default": "mdi:gauge-low" }
+      "vu_style": { "default": "mdi:gauge-low" },
+      "dsp_config": { "default": "mdi:tune-variant" },
+      "eq_config": { "default": "mdi:tune-variant" }
+    },
+    "switch": {
+      "dsp": { "default": "mdi:tune-vertical" },
+      "eq": { "default": "mdi:tune-vertical" }
     }
   }
 }
