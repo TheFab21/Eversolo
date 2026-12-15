@@ -28,13 +28,43 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from yarl import URL
 
-from .api import EversoloApiClientError
+from .api import (
+    RB_CUSTOM,
+    RB_FAVORITES,
+    EversoloApiClientError,
+    EversoloApiClientResponseError,
+)
 from .coordinator import EversoloDataUpdateCoordinator
 from .dlna import EversoloDlnaError, async_play_stream
 from .entity import EversoloEntity
 
 STREAM_URL_SCHEMES = ("http://", "https://")
+
+
+def _stream_key(url: str) -> str:
+    """Return what identifies a stream, whatever the scheme or default port.
+
+    The internet-radio directory lists many stations over http while a
+    dashboard may name the same stream over https.
+    """
+    parsed = URL(url.strip())
+    port = "" if parsed.is_default_port() else f":{parsed.port}"
+    query = f"?{parsed.query_string}" if parsed.query_string else ""
+    return f"{(parsed.host or '').lower()}{port}{parsed.path.rstrip('/')}{query}"
+
+
+def _station_index(stations: list[dict[str, Any]], url: str) -> int | None:
+    """Return the position of the station playing this stream, if listed."""
+    wanted = _stream_key(url)
+    for index, station in enumerate(stations):
+        for key in ("url", "playableUrl"):
+            value = station.get(key)
+            if isinstance(value, str) and value and _stream_key(value) == wanted:
+                return index
+    return None
+
 
 BASE_FEATURES = (
     MediaPlayerEntityFeature.TURN_OFF
@@ -94,6 +124,9 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
         """Initialize the media player."""
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_media_player"
+        # The last stream started from Home Assistant: its title and logo,
+        # shown while the device names that station and has no artwork.
+        self._started_stream: dict[str, str | None] | None = None
 
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
@@ -241,14 +274,35 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
             album_url = self._audio_info.get("albumUrl")
             return str(album_url) if album_url else None
         album_url = self._play_info.get("icon") or self._playing_music.get("albumArt")
+        if album_url and str(album_url).startswith("http"):
+            return str(album_url)
+        if logo := self._started_stream_logo:
+            return logo
         if album_url:
-            album_url = str(album_url)
-            if album_url.startswith("http"):
-                return album_url
-            return self.coordinator.client.create_image_url_by_path(album_url)
+            return self.coordinator.client.create_image_url_by_path(str(album_url))
         song_id = self._playing_music.get("id")
         if song_id is not None:
             return self.coordinator.client.create_image_url_by_song_id(song_id)
+        return None
+
+    @property
+    def _started_stream_logo(self) -> str | None:
+        """Return the logo of the stream started here, while it is what plays.
+
+        The internet-radio app shows a cover only when the stream sends one,
+        so most stations play with none. The logo the dashboard gave is
+        shown instead, but only while the device names that same station:
+        a logo next to anything else would be wrong.
+        """
+        started = self._started_stream
+        if not started or not started.get("logo"):
+            return None
+        if self.state not in (MediaPlayerState.PLAYING, MediaPlayerState.PAUSED):
+            return None
+        wanted = str(started["title"]).casefold().strip()
+        shown = (self.media_title, self.media_album_name, self.media_artist)
+        if any(value and str(value).casefold().strip() == wanted for value in shown):
+            return str(started["logo"])
         return None
 
     @property
@@ -554,21 +608,90 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
         await self.coordinator.async_request_refresh()
 
     async def _async_play_stream(self, url: str, extra: Mapping[str, Any]) -> None:
-        """Play a stream through the device's DLNA renderer, as a radio station.
+        """Play a stream URL, on the device's own players before its DLNA renderer.
 
         The title and logo come from the call's ``extra``, under the keys Home
-        Assistant's own DLNA integration reads: ``title`` and ``thumb``. Every
-        description URL Home Assistant knows for the device is tried in turn,
-        so an address left stale by a port change does not stop the call.
+        Assistant's own DLNA integration reads: ``title`` and ``thumb``. The
+        players are tried in turn, each only if the one before failed:
+
+        1. The internet-radio app, the only one that shows the artist and
+           title a stream carries. The station is looked up by its stream in
+           the favorites, then in the custom stations, and added to the
+           custom stations if neither has it.
+        2. The TuneIn app, as a custom-URL station: the device's own player
+           too, in full quality, but showing the station name only.
+        3. The DLNA renderer, announced as a radio station.
         """
         title = str(extra.get("title") or url)
         logo = str(extra["thumb"]) if extra.get("thumb") else None
+        errors: list[str] = []
+        for player, play in (
+            ("internet radio", self._async_play_with_internet_radio),
+            ("TuneIn", self._async_play_with_tunein),
+            ("DLNA", self._async_play_with_dlna),
+        ):
+            try:
+                await play(url, title, logo)
+            except (EversoloApiClientError, EversoloDlnaError) as err:
+                errors.append(f"{player}: {err}")
+                continue
+            self._started_stream = {"title": title, "logo": logo}
+            await self.coordinator.async_request_refresh()
+            return
+        raise HomeAssistantError(
+            translation_domain="eversolo",
+            translation_key="stream_play_failed",
+            translation_placeholders={"url": url, "error": "; ".join(errors)},
+        )
+
+    async def _async_play_with_internet_radio(
+        self, url: str, title: str, logo: str | None
+    ) -> None:
+        """Play the stream as a station of the internet-radio app.
+
+        The device plays a station by its position in the list it was last
+        asked for, so the list a station is played from is always the last
+        one read.
+        """
+        client = self.coordinator.client
+        for list_type in (RB_FAVORITES, RB_CUSTOM):
+            stations = await client.async_get_rb_stations(list_type)
+            index = _station_index(stations, url)
+            if index is not None:
+                break
+        else:
+            await client.async_add_rb_station(title, url, logo)
+            list_type = RB_CUSTOM
+            stations = await client.async_get_rb_stations(RB_CUSTOM)
+            index = _station_index(stations, url)
+            if index is None:
+                raise EversoloApiClientResponseError(
+                    "The station was added but is not in the first page of the "
+                    "custom stations"
+                )
+        await client.async_play_rb_station(
+            list_type, str(stations[index]["stationuuid"]), index
+        )
+
+    async def _async_play_with_tunein(
+        self, url: str, title: str, logo: str | None
+    ) -> None:
+        """Play the stream as a TuneIn custom-URL station."""
+        await self.coordinator.client.async_play_tunein_url(url, title, logo)
+
+    async def _async_play_with_dlna(
+        self, url: str, title: str, logo: str | None
+    ) -> None:
+        """Play the stream through the DLNA renderer, as a radio station.
+
+        Every description URL Home Assistant knows for the device is tried in
+        turn, so an address left stale by a port change does not stop it.
+        """
         locations = await self.coordinator.async_dlna_locations()
         if not locations:
-            raise HomeAssistantError(
-                translation_domain="eversolo",
-                translation_key="dlna_renderer_not_found",
-                translation_placeholders={"host": self.coordinator.client.host},
+            raise EversoloDlnaError(
+                "Home Assistant has not discovered the DLNA renderer of "
+                f"{self.coordinator.client.host}"
             )
         session = async_get_clientsession(self.hass)
         errors: list[str] = []
@@ -578,14 +701,8 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
             except EversoloDlnaError as err:
                 errors.append(str(err))
                 continue
-            break
-        else:
-            raise HomeAssistantError(
-                translation_domain="eversolo",
-                translation_key="dlna_play_failed",
-                translation_placeholders={"url": url, "error": "; ".join(errors)},
-            )
-        await self.coordinator.async_request_refresh()
+            return
+        raise EversoloDlnaError("; ".join(errors))
 
     async def async_get_browse_image(
         self,

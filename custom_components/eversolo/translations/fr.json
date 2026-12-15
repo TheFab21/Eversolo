@@ -87,11 +87,8 @@
     "media_id_not_supported": {
       "message": "Cet Eversolo lit les adresses de flux (http ou https) et les éléments de sa bibliothèque, de sa file et de ses applications, pas l’identifiant {media_id}. Choisissez un élément dans le navigateur multimédia, ou sélectionnez-le par son nom avec media_player.select_source."
     },
-    "dlna_renderer_not_found": {
-      "message": "Home Assistant n’a pas découvert le lecteur DLNA de l’Eversolo à l’adresse {host}. Vérifiez que l’Eversolo est allumé ; l’intégration DLNA Digital Media Renderer aide Home Assistant à le trouver."
-    },
-    "dlna_play_failed": {
-      "message": "Le lecteur DLNA de l’Eversolo n’a pas lu {url} : {error}"
+    "stream_play_failed": {
+      "message": "L’Eversolo n’a pas lu {url}. La Radio Internet, TuneIn et le DLNA ont tous échoué : {error}"
     },
     "dsp_not_available": {
       "message": "La source et la sortie actuelles de cet Eversolo ne proposent ni DSP ni égaliseur."

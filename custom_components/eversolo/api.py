@@ -20,6 +20,15 @@ FAVORITES_APP_PACKAGE = "com.eversolo.mycollection.app"
 LIBRARY_PREFIXES = ("/ZidooMusicControl/v2", "/MusicControl/v2")
 FAVORITES_COUNT = 200
 SOURCE_FAVORITES_COUNT = 100
+# The internet-radio app ("RB", radio-browser): the lists its home page
+# offers, by the type the device gives them, and the sort its app defaults to.
+RB_FAVORITES = 0
+RB_CUSTOM = 9
+RB_PAGE_SIZE = 50
+RB_DEFAULT_SORT = 3
+# playRBStation answers this "parameter error" while it starts the station
+# (DMP-A6, firmware 1.6.40), so the status says nothing about the outcome.
+RB_PLAY_SPURIOUS_STATUS = 805
 
 
 def _flag(value: bool) -> str:
@@ -80,6 +89,11 @@ class EversoloApiClientAuthenticationError(EversoloApiClientError):
 
 class EversoloApiClientResponseError(EversoloApiClientError):
     """Raised when the device returns an invalid response."""
+
+    def __init__(self, *args: object, status: int | None = None) -> None:
+        """Keep the device's own status code, when it gave one."""
+        super().__init__(*args)
+        self.status = status
 
 
 class EversoloApiClientUnsupportedError(EversoloApiClientError):
@@ -623,6 +637,81 @@ class EversoloApiClient:
             },
         )
 
+    # The internet-radio app ("RB"). These are the Eversolo Control app's own
+    # calls: a station is played from a list the device was just asked for,
+    # by its position in that list, so the list is always read first.
+
+    async def async_get_rb_stations(self, list_type: int) -> list[dict[str, Any]]:
+        """Return the stations of one internet-radio list, favorites or custom."""
+        result = await self._request_json(
+            "/ZidooMusicControl/v2/getRBStations",
+            {
+                "type": list_type,
+                "offset": 0,
+                "limit": RB_PAGE_SIZE,
+                "sort": RB_DEFAULT_SORT,
+            },
+        )
+        return [
+            station for station in result.get("data") or [] if isinstance(station, dict)
+        ]
+
+    async def async_add_rb_station(
+        self, name: str, url: str, icon: str | None = None
+    ) -> dict[str, Any]:
+        """Add a custom station to the internet-radio app and return it."""
+        result = await self._request_json(
+            "/ZidooMusicControl/v2/addRBStation",
+            {"name": name, "addr": url, "iconAddr": icon or ""},
+        )
+        station = result.get("dataRadioStation")
+        if not isinstance(station, dict) or not station.get("stationuuid"):
+            raise EversoloApiClientResponseError(
+                "The device answered addRBStation without the station it added"
+            )
+        return station
+
+    async def async_play_rb_station(
+        self, list_type: int, station_id: str, index: int
+    ) -> None:
+        """Play a station from the list of that type, at its position there.
+
+        The app sends the absent search as the text "null"; an empty value
+        is not accepted.
+        """
+        try:
+            await self._request_bytes(
+                "/ZidooMusicControl/v2/playRBStation",
+                {
+                    "type": list_type,
+                    "playType": 0,
+                    "id": station_id,
+                    "index": index,
+                    "query": "null",
+                    "sort": RB_DEFAULT_SORT,
+                },
+            )
+        except EversoloApiClientResponseError as err:
+            if err.status != RB_PLAY_SPURIOUS_STATUS:
+                raise
+
+    async def async_play_tunein_url(
+        self, url: str, title: str, logo: str | None = None
+    ) -> None:
+        """Play a stream through the TuneIn app, as a custom-URL station."""
+        await self._request_bytes(
+            "/ZidooMusicControl/v2/playTuneinRadioMusic",
+            {
+                "guideId": "",
+                "isCustomUrl": "true",
+                "playJson": json.dumps(
+                    {"image": logo or "", "title": title, "url": url},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            },
+        )
+
     async def async_set_loop_mode(self, mode: int) -> None:
         """Set repeat/shuffle mode."""
         await self._request_bytes("/ZidooMusicControl/v2/setLoopMode", {"mode": mode})
@@ -1020,5 +1109,6 @@ class EversoloApiClient:
                 message or "Authentication failed"
             )
         raise EversoloApiClientResponseError(
-            f"Device returned status {code}: {message or 'unknown error'}"
+            f"Device returned status {code}: {message or 'unknown error'}",
+            status=code,
         )
