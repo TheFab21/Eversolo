@@ -25,6 +25,7 @@ from .const import (
     CONF_ABLE_REMOTE_REBOOT,
     CONF_ABLE_REMOTE_SHUTDOWN,
     CONF_ABLE_REMOTE_SLEEP,
+    CONF_ARTWORK_LOOKUP,
     CONF_FIRMWARE,
     CONF_MODEL,
     CONF_NET_MAC,
@@ -255,7 +256,13 @@ class EversoloOptionsFlow(config_entries.OptionsFlowWithReload):
                             options=list(POWER_BEHAVIORS),
                             translation_key="power_behavior",
                         )
-                    )
+                    ),
+                    vol.Required(
+                        CONF_ARTWORK_LOOKUP,
+                        default=self.config_entry.options.get(
+                            CONF_ARTWORK_LOOKUP, False
+                        ),
+                    ): selector.BooleanSelector(),
                 }
             ),
         )

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from html import escape
 import json
 from typing import Any
+
+import aiohttp
 
 from homeassistant.components.media_player import (
     ATTR_MEDIA_EXTRA,
@@ -24,7 +27,7 @@ from homeassistant.components.media_player import (
     SearchError,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -36,11 +39,24 @@ from .api import (
     EversoloApiClientError,
     EversoloApiClientResponseError,
 )
+from .const import CONF_ARTWORK_LOOKUP, LOGGER
 from .coordinator import EversoloDataUpdateCoordinator
 from .dlna import EversoloDlnaError, async_play_stream
 from .entity import EversoloEntity
 
 STREAM_URL_SCHEMES = ("http://", "https://")
+# The internet-radio app reports its stations with this source type.
+RADIO_SOURCE_TYPE = 19
+DEEZER_SEARCH_URL = "https://api.deezer.com/search"
+DEEZER_TIMEOUT = 10
+# Covers looked up, kept per track so a track is looked up once.
+COVER_CACHE_SIZE = 200
+
+
+def _text(value: Any) -> str | None:
+    """Return a non-empty string, stripped, or None."""
+    text = str(value).strip() if value is not None else ""
+    return text or None
 
 
 def _is_stream(value: Any) -> bool:
@@ -132,6 +148,9 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
         # The last stream started from Home Assistant: its title and logo,
         # shown while the device names that station and has no artwork.
         self._started_stream: dict[str, str | None] | None = None
+        # Deezer covers by (artist, title), None when none was found.
+        self._covers: dict[tuple[str, str], str | None] = {}
+        self._cover_lookups: set[tuple[str, str]] = set()
 
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
@@ -233,17 +252,43 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
     @property
     def media_title(self) -> str | None:
         """Return current title across local and streamed playback."""
+        if radio := self._radio_metadata:
+            return radio["track"] or radio["station"]
         return self._metadata_value("title", "songName", "audioTitle")
 
     @property
     def media_artist(self) -> str | None:
         """Return current artist."""
+        if radio := self._radio_metadata:
+            return radio["artist"]
         return self._metadata_value("artist", "artistName", "audioArtist")
 
     @property
     def media_album_name(self) -> str | None:
-        """Return current album."""
+        """Return current album, the station on the internet-radio app."""
+        if radio := self._radio_metadata:
+            return radio["station"]
         return self._metadata_value("album", "albumName", "audioAlbum")
+
+    @property
+    def _radio_metadata(self) -> dict[str, str | None] | None:
+        """Return the station, track and artist the internet-radio app plays.
+
+        The app reports a station one field off: the station as the title,
+        the track as the artist and the artist as the album (DMP-A6, firmware
+        1.6.15 to 1.6.40: "RadioMonster.FM - Evergreens", "Sweet Sixteen",
+        "Billy Idol"). None when something else plays.
+        """
+        if self._is_streaming_to_device:
+            return None
+        music = self._playing_music
+        if music.get("sourceType") != RADIO_SOURCE_TYPE and not music.get("stationId"):
+            return None
+        return {
+            "station": _text(music.get("title")),
+            "track": _text(music.get("artist")),
+            "artist": _text(music.get("album")),
+        }
 
     @property
     def _is_streaming_to_device(self) -> bool:
@@ -278,6 +323,8 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
             # than showing nothing.
             album_url = self._audio_info.get("albumUrl")
             return str(album_url) if album_url else None
+        if cover := self._radio_cover:
+            return cover
         album_url = self._play_info.get("icon") or self._playing_music.get("albumArt")
         if album_url and str(album_url).startswith("http"):
             return str(album_url)
@@ -288,6 +335,96 @@ class EversoloMediaPlayer(EversoloEntity, MediaPlayerEntity):
         song_id = self._playing_music.get("id")
         if song_id is not None:
             return self.coordinator.client.create_image_url_by_song_id(song_id)
+        return None
+
+    @property
+    def media_image_remotely_accessible(self) -> bool:
+        """Let the browser load an https image from the internet itself.
+
+        Home Assistant fetches the others, the device's own images among
+        them. Some image hosts refuse a server's request, as Wikimedia did
+        for a station logo, where a browser gets the image.
+        """
+        url = self.media_image_url
+        if not url or not url.startswith("https://"):
+            return False
+        return URL(url).host != self.coordinator.client.host
+
+    @property
+    def _artwork_lookup_enabled(self) -> bool:
+        """Return whether radio covers are looked up on Deezer."""
+        return bool(self.coordinator.config_entry.options.get(CONF_ARTWORK_LOOKUP))
+
+    @property
+    def _radio_track(self) -> tuple[str, str] | None:
+        """Return the (artist, title) of the radio track playing, if both known."""
+        radio = self._radio_metadata
+        if not radio or not radio["artist"] or not radio["track"]:
+            return None
+        return (radio["artist"], radio["track"])
+
+    @property
+    def _radio_cover(self) -> str | None:
+        """Return the Deezer cover found for the radio track playing."""
+        if not self._artwork_lookup_enabled:
+            return None
+        track = self._radio_track
+        return self._covers.get(track) if track else None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Look up the cover of a new radio track, then update the state."""
+        track = self._radio_track if self._artwork_lookup_enabled else None
+        if (
+            track
+            and track not in self._covers
+            and track not in self._cover_lookups
+            and self.hass is not None
+        ):
+            self._cover_lookups.add(track)
+            self.hass.async_create_background_task(
+                self._async_look_up_cover(track), "eversolo radio cover lookup"
+            )
+        super()._handle_coordinator_update()
+
+    async def _async_look_up_cover(self, track: tuple[str, str]) -> None:
+        """Find a track's cover on Deezer, once, and show it."""
+        try:
+            cover = await self._async_deezer_cover(*track)
+        finally:
+            self._cover_lookups.discard(track)
+        if len(self._covers) >= COVER_CACHE_SIZE:
+            self._covers.pop(next(iter(self._covers)))
+        self._covers[track] = cover
+        if cover and self._radio_track == track:
+            self.async_write_ha_state()
+
+    async def _async_deezer_cover(self, artist: str, title: str) -> str | None:
+        """Return the album cover of a track on Deezer, or None.
+
+        The exact search comes first; a radio often credits several artists
+        ("DJ GOJA & JASON DERULO & MELODY"), which Deezer lists apart, so a
+        plain search follows.
+        """
+        session = async_get_clientsession(self.hass)
+        for query in (f'artist:"{artist}" track:"{title}"', f"{artist} {title}"):
+            try:
+                async with asyncio.timeout(DEEZER_TIMEOUT):
+                    response = await session.get(
+                        DEEZER_SEARCH_URL, params={"q": query, "limit": 1}
+                    )
+                    response.raise_for_status()
+                    result = await response.json(content_type=None)
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                LOGGER.debug(
+                    "Deezer cover lookup for %s - %s failed: %s", artist, title, err
+                )
+                return None
+            for item in (result or {}).get("data") or []:
+                album = item.get("album") or {}
+                cover = album.get("cover_xl") or album.get("cover_big")
+                if cover:
+                    return str(cover)
         return None
 
     @property

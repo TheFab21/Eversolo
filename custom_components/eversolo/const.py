@@ -23,6 +23,9 @@ DEFAULT_POWER_BEHAVIOR = "poweroff"
 POWER_BEHAVIOR_STANDBY = "standby"
 POWER_BEHAVIORS = (DEFAULT_POWER_BEHAVIOR, POWER_BEHAVIOR_STANDBY)
 CONF_POWER_BEHAVIOR = "power_behavior"
+# Look up a radio track's cover on Deezer from its artist and title. Off by
+# default: it sends what is playing to a service outside the home.
+CONF_ARTWORK_LOOKUP = "artwork_lookup"
 
 WOL_PORTS = (9517, 9)
 

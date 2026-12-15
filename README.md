@@ -114,7 +114,11 @@ The stream plays on the first of the device's players that accepts it:
 2. **TuneIn**, as a custom-URL station: the device's own player too, but showing the station name only.
 3. **DLNA**, announced as a radio station, through the renderer address Home Assistant currently knows.
 
-The internet-radio app shows a cover only when the stream sends one; otherwise Home Assistant shows the logo given in `thumb`, while the device names that station.
+While the internet-radio app plays, the media player reports the track as `media_title`, its artist as `media_artist` and the station as `media_album_name`; a station that sends no track is the title too. (The app itself reports them one field off: the station as the title, the track as the artist.)
+
+The internet-radio app shows a cover only when the stream sends one; otherwise Home Assistant shows the logo given in `thumb`, while the device names that station. An https image from the internet is loaded by the browser directly, since some hosts, Wikimedia among them, refuse Home Assistant's own request.
+
+With the **Deezer covers** option on, Home Assistant looks up each radio track's cover on Deezer from its artist and title, once per track, and shows it in place of the station logo. It is off by default, because it sends what you listen to to Deezer. The Eversolo's own screen is unchanged: no call sets its artwork.
 
 ## Options and reconfiguration
 
@@ -122,6 +126,7 @@ Open the integration menu to:
 
 - change the device host or API port without deleting the integration
 - choose whether media_player.turn_off powers down or enters standby
+- turn on Deezer covers for internet radio
 
 `media_player.toggle` asks whether the device answers its API rather than reading the reported state: it powers down a device that answers, including an idle one, and sends a magic packet to one that stopped answering. Waking needs the device to advertise `ableRemoteBoot` and report a wired MAC address; without both, the player offers no turn-on.
 

@@ -32,9 +32,13 @@
   "options": {
     "step": {
       "init": {
-        "description": "Choose how Home Assistant should turn off the Eversolo.",
+        "description": "Choose how Home Assistant should turn off the Eversolo, and whether it looks up radio covers.",
         "data": {
-          "power_behavior": "Power button behavior"
+          "power_behavior": "Power button behavior",
+          "artwork_lookup": "Look up radio covers on Deezer"
+        },
+        "data_description": {
+          "artwork_lookup": "When a radio station sends no cover, look up the playing track's cover on Deezer from its artist and title. This sends what you listen to to Deezer; the Eversolo's own screen keeps showing no cover."
         }
       }
     }
